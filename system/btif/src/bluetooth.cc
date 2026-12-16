@@ -384,6 +384,23 @@ struct CoreInterfaceImpl : bluetooth::core::CoreInterface {
     btif_av_acl_disconnected(bd_addr, A2dpType::kSource);
     btif_av_acl_disconnected(bd_addr, A2dpType::kSink);
   }
+
+  void onLinkUp(const RawAddress& bd_addr, tBT_TRANSPORT transport) override {
+    if (transport != BT_TRANSPORT_BR_EDR) {
+      return;
+    }
+
+    // Only trigger A2DP reconnection if the soong config is enabled
+    // Config: qti_bluetooth.btif_a2dp_reconnect_on_acl_reconnect
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+    // Trigger A2DP reconnection for existing peers that are in Idle state
+    // This handles the case where ACL reconnects but firmware doesn't
+    // initiate L2CAP connections for existing bonded devices
+    btif_av_acl_connected(bd_addr);
+#else
+    log::debug("btif_a2dp_reconnect_on_acl_reconnect soong config disabled, skipping");
+#endif
+  }
 };
 
 static bluetooth::core::CoreInterface* CreateInterfaceToProfiles() {

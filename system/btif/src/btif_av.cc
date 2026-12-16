@@ -448,6 +448,14 @@ public:
   BtifAvPeer* FindOrCreatePeer(const RawAddress& peer_address, tBTA_AV_HNDL bta_handle);
 
   /**
+   * Dispatch CONNECT_REQ_EVT for a peer if it exists and is in Idle state.
+   * This is used to trigger reconnection after ACL reconnects.
+   *
+   * @param peer_address the peer address to connect to
+   */
+  void DispatchConnectEventIfIdle(const RawAddress& peer_address);
+
+  /**
    * Check whether a connection to a peer is allowed.
    * The check considers the maximum number of connected peers.
    *
@@ -756,6 +764,14 @@ public:
   BtifAvPeer* FindOrCreatePeer(const RawAddress& peer_address, tBTA_AV_HNDL bta_handle);
 
   /**
+   * Dispatch CONNECT_REQ_EVT for a peer if it exists and is in Idle state.
+   * This is used to trigger reconnection after ACL reconnects.
+   *
+   * @param peer_address the peer address to connect to
+   */
+  void DispatchConnectEventIfIdle(const RawAddress& peer_address);
+
+  /**
    * Check whether a connection to a peer is allowed.
    * The check considers the maximum number of connected peers.
    *
@@ -853,8 +869,8 @@ private:
 /*****************************************************************************
  *  Static variables
  *****************************************************************************/
-static BtifAvSource btif_av_source;
-static BtifAvSink btif_av_sink;
+BtifAvSource btif_av_source;
+BtifAvSink btif_av_sink;
 
 /* Helper macro to avoid code duplication in the state machine handlers */
 #define CHECK_RC_EVENT(e, d)       \
@@ -1406,6 +1422,27 @@ BtifAvPeer* BtifAvSource::FindOrCreatePeer(const RawAddress& peer_address,
   return peer;
 }
 
+void BtifAvSource::DispatchConnectEventIfIdle(const RawAddress& peer_address) {
+  std::lock_guard<std::recursive_mutex> lock(btifavsource_peers_lock_);
+  auto it = peers_.find(peer_address);
+  if (it == peers_.end()) {
+    log::debug("peer {} not found, skipping reconnection", peer_address);
+    return;
+  }
+  BtifAvPeer* peer = it->second;
+  if (peer == nullptr) {
+    log::debug("peer {} is null, skipping reconnection", peer_address);
+    return;
+  }
+  if (peer->StateMachine().StateId() == BtifAvStateMachine::kStateIdle) {
+    log::info("Dispatching CONNECT_REQ_EVT to peer {} (was idle)", peer_address);
+    peer->StateMachine().ProcessEvent(BTIF_AV_CONNECT_REQ_EVT, nullptr);
+  } else {
+    log::debug("peer {} state={} (not idle), skipping reconnection", peer_address,
+               peer->StateMachine().StateId());
+  }
+}
+
 bool BtifAvSource::AllowedToConnect(const RawAddress& peer_address) const {
   std::lock_guard<std::recursive_mutex> lock(btifavsource_peers_lock_);
   int connected = 0;
@@ -1685,6 +1722,27 @@ BtifAvPeer* BtifAvSink::FindOrCreatePeer(const RawAddress& peer_address, tBTA_AV
   return peer;
 }
 
+void BtifAvSink::DispatchConnectEventIfIdle(const RawAddress& peer_address) {
+  std::lock_guard<std::recursive_mutex> lock(btifavsink_peers_lock_);
+  auto it = peers_.find(peer_address);
+  if (it == peers_.end()) {
+    log::debug("peer {} not found, skipping reconnection", peer_address);
+    return;
+  }
+  BtifAvPeer* peer = it->second;
+  if (peer == nullptr) {
+    log::debug("peer {} is null, skipping reconnection", peer_address);
+    return;
+  }
+  if (peer->StateMachine().StateId() == BtifAvStateMachine::kStateIdle) {
+    log::info("Dispatching CONNECT_REQ_EVT to peer {} (was idle)", peer_address);
+    peer->StateMachine().ProcessEvent(BTIF_AV_CONNECT_REQ_EVT, nullptr);
+  } else {
+    log::debug("peer {} state={} (not idle), skipping reconnection", peer_address,
+               peer->StateMachine().StateId());
+  }
+}
+
 void BtifAvSink::DumpPeersInfo(int fd) {
   std::lock_guard<std::recursive_mutex> lock(btifavsink_peers_lock_);
   for (auto it : peers_) {
@@ -1834,7 +1892,10 @@ void BtifAvStateMachine::StateIdle::OnEnter() {
     }
   }
 
-  // Delete peers that are re-entering the Idle state
+  // Delete peers that are re-entering the Idle state, unless the soong config
+  // is enabled to keep peers for ACL reconnection support.
+  // Config: qti_bluetooth.btif_a2dp_reconnect_on_acl_reconnect
+#ifndef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
   if (peer_.IsSink()) {
     do_in_main_thread(
             base::BindOnce(&BtifAvSource::DeleteIdlePeers, base::Unretained(&btif_av_source)));
@@ -1842,6 +1903,7 @@ void BtifAvStateMachine::StateIdle::OnEnter() {
     do_in_main_thread(
             base::BindOnce(&BtifAvSink::DeleteIdlePeers, base::Unretained(&btif_av_sink)));
   }
+#endif
 }
 
 void BtifAvStateMachine::StateIdle::OnExit() {
@@ -4316,6 +4378,29 @@ void btif_av_acl_disconnected(const RawAddress& peer_address, const A2dpType loc
     btif_av_source_dispatch_sm_event(peer_address, BTIF_AV_ACL_DISCONNECTED);
   } else if (btif_av_sink.Enabled()) {
     btif_av_sink_dispatch_sm_event(peer_address, BTIF_AV_ACL_DISCONNECTED);
+  }
+}
+
+void btif_av_acl_connected(const RawAddress& peer_address) {
+  log::info("peer={}", peer_address);
+
+  // Check if we have an existing peer for this address
+  // If the peer was deleted by DeleteIdlePeers, it means it was in Idle state
+  // and the system decided to clean it up. In this case, reconnection should
+  // be initiated by the application layer (e.g., user tapping "Connect")
+  BtifAvPeer* sourcePeer = btif_av_source.FindPeer(peer_address);
+  BtifAvPeer* sinkPeer = btif_av_sink.FindPeer(peer_address);
+
+  if (sourcePeer != nullptr) {
+    log::info("Found existing source peer {}, dispatching reconnection", peer_address);
+    sourcePeer->StateMachine().ProcessEvent(BTIF_AV_CONNECT_REQ_EVT, nullptr);
+  }
+  if (sinkPeer != nullptr) {
+    log::info("Found existing sink peer {}, dispatching reconnection", peer_address);
+    sinkPeer->StateMachine().ProcessEvent(BTIF_AV_CONNECT_REQ_EVT, nullptr);
+  }
+  if (sourcePeer == nullptr && sinkPeer == nullptr) {
+    log::info("Peer {} not found, no reconnection triggered", peer_address);
   }
 }
 
