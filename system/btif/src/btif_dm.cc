@@ -2794,6 +2794,9 @@ void btif_dm_acl_evt(tBTA_DM_ACL_EVT event, tBTA_DM_ACL* p_data) {
                                                 : bt_conn_direction_t::BT_CONN_DIRECTION_INCOMING,
               p_data->link_up.acl_handle);
 
+      // Notify profiles that ACL is up for A2DP reconnection
+      GetInterfaceToProfiles()->onLinkUp(link_spec.addrt.bda, link_spec.transport);
+
       if (link_spec.transport == BT_TRANSPORT_LE && pairing_cb.bd_addr == link_spec.addrt.bda &&
           is_device_le_audio_capable(link_spec.addrt.bda)) {
         stack::l2cap::get_interface().L2CA_LockBleConnParamsForProfileConnection(

@@ -45,7 +45,10 @@ cc_library_static {
 
 cc_library_static {
     name: "libbtif",
-    defaults: ["fluoride_defaults"],
+    defaults: [
+        "fluoride_defaults",
+        "btif_a2dp_reconnect_on_acl_reconnect_enabled",
+    ],
     include_dirs: btifCommonIncludes,
     srcs: [
         "avrcp/avrcp_service.cc",
@@ -607,6 +610,29 @@ cc_test {
             sanitize: {
                 address: true,
             },
+        },
+    },
+}
+
+// Soong config for device-specific A2DP configuration
+soong_config_module_type {
+    name: "btif_a2dp_reconnect_config",
+    module_type: "cc_defaults",
+    config_namespace: "qti_bluetooth",
+    bool_variables: [
+        "btif_a2dp_reconnect_on_acl_reconnect",
+    ],
+    properties: ["cflags"],
+}
+
+btif_a2dp_reconnect_config {
+    name: "btif_a2dp_reconnect_on_acl_reconnect_enabled",
+    soong_config_variables: {
+        btif_a2dp_reconnect_on_acl_reconnect: {
+            conditions_default: {
+                cflags: [],
+            },
+            cflags: ["-DENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT"],
         },
     },
 }

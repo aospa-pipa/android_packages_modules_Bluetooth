@@ -309,6 +309,14 @@ BtStatus btif_av_sink_execute_service(bool enable);
 void btif_av_acl_disconnected(const RawAddress& peer_address, const A2dpType local_a2dp_type);
 
 /**
+ * Peer ACL connected (reconnected).
+ * Trigger reconnection for peers that are in Idle state.
+ *
+ * @param peer_address the reconnected peer address
+ */
+void btif_av_acl_connected(const RawAddress& peer_address);
+
+/**
  * Dump debug-related information for the BTIF AV module.
  *
  * @param fd the file descriptor to use for writing the ASCII formatted
