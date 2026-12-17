@@ -1501,6 +1501,48 @@ void BtifAvSource::DispatchSuspendStreamEvent(btif_av_sm_event_t event) {
 
 void BtifAvSource::DeleteIdlePeers() {
   std::lock_guard<std::recursive_mutex> lock(btifavsource_peers_lock_);
+
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+  // LRU cleanup: only delete idle peers if we're at 80% peer_id capacity
+  static constexpr uint8_t kPeerLruThreshold = kPeerIdMax * 4 / 5;
+  size_t idle_peer_count = 0;
+  for (const auto& [addr, peer] : peers_) {
+    if (peer != nullptr && peer->CanBeDeleted()) {
+      idle_peer_count++;
+    }
+  }
+
+  if (peers_.size() < kPeerLruThreshold) {
+    log::debug("Idle peer count={}, size={}, threshold={}, skipping LRU cleanup",
+               idle_peer_count, peers_.size(), kPeerLruThreshold);
+    return;
+  }
+
+  log::info("LRU cleanup triggered: peers_.size()={}, idle_count={}, threshold={}",
+            peers_.size(), idle_peer_count, kPeerLruThreshold);
+
+  // Find the least recently used idle peer
+  BtifAvPeer* lru_peer = nullptr;
+  RawAddress lru_peer_addr;
+  for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+    BtifAvPeer* peer = it->second;
+    if (peer == nullptr || !peer->CanBeDeleted()) {
+      continue;
+    }
+    if (lru_peer == nullptr) {
+      lru_peer = peer;
+      lru_peer_addr = it->first;
+    }
+  }
+
+  if (lru_peer != nullptr) {
+    log::info("Deleting LRU idle peer: addr={} bta_handle=0x{:x}",
+              lru_peer_addr, lru_peer->BtaHandle());
+    lru_peer->Cleanup();
+    peers_.erase(lru_peer_addr);
+    delete lru_peer;
+  }
+#else
   log::info("peers_.size()={}", peers_.size());
   for (auto it = peers_.begin(); it != peers_.end();) {
     BtifAvPeer* peer = it->second;
@@ -1518,6 +1560,7 @@ void BtifAvSource::DeleteIdlePeers() {
     peers_.erase(prev_it);
     delete peer;
   }
+#endif
 }
 
 void BtifAvSource::CleanupAllPeers() {
@@ -1791,6 +1834,48 @@ bool BtifAvSink::AllowedToConnect(const RawAddress& peer_address) const {
 
 void BtifAvSink::DeleteIdlePeers() {
   std::lock_guard<std::recursive_mutex> lock(btifavsink_peers_lock_);
+
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+  // LRU cleanup: only delete idle peers if we're at 80% peer_id capacity
+  static constexpr uint8_t kPeerLruThreshold = BtifAvSource::kPeerIdMax * 4 / 5;
+  size_t idle_peer_count = 0;
+  for (const auto& [addr, peer] : peers_) {
+    if (peer != nullptr && peer->CanBeDeleted()) {
+      idle_peer_count++;
+    }
+  }
+
+  if (peers_.size() < kPeerLruThreshold) {
+    log::debug("Idle peer count={}, size={}, threshold={}, skipping LRU cleanup",
+               idle_peer_count, peers_.size(), kPeerLruThreshold);
+    return;
+  }
+
+  log::info("LRU cleanup triggered: peers_.size()={}, idle_count={}, threshold={}",
+            peers_.size(), idle_peer_count, kPeerLruThreshold);
+
+  // Find the least recently used idle peer
+  BtifAvPeer* lru_peer = nullptr;
+  RawAddress lru_peer_addr;
+  for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+    BtifAvPeer* peer = it->second;
+    if (peer == nullptr || !peer->CanBeDeleted()) {
+      continue;
+    }
+    if (lru_peer == nullptr) {
+      lru_peer = peer;
+      lru_peer_addr = it->first;
+    }
+  }
+
+  if (lru_peer != nullptr) {
+    log::info("Deleting LRU idle peer: addr={} bta_handle=0x{:x}",
+              lru_peer_addr, lru_peer->BtaHandle());
+    lru_peer->Cleanup();
+    peers_.erase(lru_peer_addr);
+    delete lru_peer;
+  }
+#else
   for (auto it = peers_.begin(); it != peers_.end();) {
     BtifAvPeer* peer = it->second;
     auto prev_it = it++;
@@ -1802,6 +1887,7 @@ void BtifAvSink::DeleteIdlePeers() {
     peers_.erase(prev_it);
     delete peer;
   }
+#endif
 }
 
 void BtifAvSink::CleanupAllPeers() {
