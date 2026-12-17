@@ -26,6 +26,7 @@
 #include <bluetooth/metrics/os_metrics.h>
 #include <bluetooth/types/address.h>
 #include <com_android_bluetooth_flags.h>
+#include <cutils/properties.h>
 #include <frameworks/proto_logging/stats/enums/bluetooth/a2dp/enums.pb.h>
 #include <frameworks/proto_logging/stats/enums/bluetooth/enums.pb.h>
 
@@ -1381,19 +1382,59 @@ BtifAvPeer* BtifAvSource::FindOrCreatePeer(const RawAddress& peer_address,
 
   // Find next available Peer ID to use
   uint8_t peer_id;
-  for (peer_id = kPeerIdMin; peer_id < kPeerIdMax; peer_id++) {
-    /* because the peer id may be in source cb and we cannot use it */
+
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+  // Try to restore peer_id from persist prop for this device
+  std::string persist_prop_key = "persist.bluetooth.a2dp_peer_id." + peer_address.ToString();
+  char prop_value[PROPERTY_VALUE_MAX] = {0};
+  int saved_peer_id = -1;
+  if (property_get(persist_prop_key.c_str(), prop_value, "-1") > 0) {
+    saved_peer_id = std::stoi(prop_value);
+  }
+
+  // Check if the saved peer_id is still available
+  if (saved_peer_id >= kPeerIdMin && saved_peer_id < kPeerIdMax) {
+    bool peer_id_available = true;
     if (btif_av_src_sink_coexist_enabled() && btif_av_both_enable()) {
-      if (FindPeerByPeerId(peer_id) == nullptr &&
-          btif_av_sink.FindPeerByPeerId(peer_id) == nullptr) {
-        break;
+      if (FindPeerByPeerId(saved_peer_id) != nullptr ||
+          btif_av_sink.FindPeerByPeerId(saved_peer_id) != nullptr) {
+        peer_id_available = false;
       }
     } else {
-      if (FindPeerByPeerId(peer_id) == nullptr) {
-        break;
+      if (FindPeerByPeerId(saved_peer_id) != nullptr) {
+        peer_id_available = false;
       }
     }
+    if (peer_id_available) {
+      peer_id = saved_peer_id;
+      log::info("Reusing saved peer_id={} for peer={}", peer_id, peer_address);
+    } else {
+      log::warn("Saved peer_id={} not available for peer={}, allocating new one",
+                saved_peer_id, peer_address);
+      saved_peer_id = -1;
+    }
   }
+
+  // If no saved peer_id or it's not available, allocate a new one
+  if (saved_peer_id < 0) {
+#endif
+    for (peer_id = kPeerIdMin; peer_id < kPeerIdMax; peer_id++) {
+      /* because the peer id may be in source cb and we cannot use it */
+      if (btif_av_src_sink_coexist_enabled() && btif_av_both_enable()) {
+        if (FindPeerByPeerId(peer_id) == nullptr &&
+            btif_av_sink.FindPeerByPeerId(peer_id) == nullptr) {
+          break;
+        }
+      } else {
+        if (FindPeerByPeerId(peer_id) == nullptr) {
+          break;
+        }
+      }
+    }
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+  }
+#endif
+
   if (peer_id == kPeerIdMax) {
     log::error(
             "Cannot create peer for peer={} : cannot allocate unique Peer "
@@ -1414,6 +1455,11 @@ BtifAvPeer* BtifAvSource::FindOrCreatePeer(const RawAddress& peer_address,
     }
     bta_handle = it->second;
   }
+
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+  // Save peer_id to persist prop for future recovery after reboot
+  property_set(persist_prop_key.c_str(), std::to_string(peer_id).c_str());
+#endif
 
   log::info("Create peer: peer={} bta_handle=0x{:x} peer_id={}", peer_address, bta_handle, peer_id);
   peer = new BtifAvPeer(peer_address, AVDT_TSEP_SNK, bta_handle, peer_id);
@@ -1723,20 +1769,60 @@ BtifAvPeer* BtifAvSink::FindOrCreatePeer(const RawAddress& peer_address, tBTA_AV
 
   // Find next available Peer ID to use
   uint8_t peer_id;
-  for (peer_id = kPeerIdMin; peer_id < kPeerIdMax; peer_id++) {
-    /* because the peer id may be in source cb and we cannot use it */
-    if (btif_av_both_enable()) {
-      if (FindPeerByPeerId(peer_id) == nullptr &&
-          btif_av_source.FindPeerByPeerId(peer_id) == nullptr) {
-        break;
-      }
 
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+  // Try to restore peer_id from persist prop for this device
+  std::string persist_prop_key = "persist.bluetooth.a2dp_peer_id." + peer_address.ToString();
+  char prop_value[PROPERTY_VALUE_MAX] = {0};
+  int saved_peer_id = -1;
+  if (property_get(persist_prop_key.c_str(), prop_value, "-1") > 0) {
+    saved_peer_id = std::stoi(prop_value);
+  }
+
+  // Check if the saved peer_id is still available
+  if (saved_peer_id >= kPeerIdMin && saved_peer_id < kPeerIdMax) {
+    bool peer_id_available = true;
+    if (btif_av_both_enable()) {
+      if (FindPeerByPeerId(saved_peer_id) != nullptr ||
+          btif_av_source.FindPeerByPeerId(saved_peer_id) != nullptr) {
+        peer_id_available = false;
+      }
     } else {
-      if (FindPeerByPeerId(peer_id) == nullptr) {
-        break;
+      if (FindPeerByPeerId(saved_peer_id) != nullptr) {
+        peer_id_available = false;
       }
     }
+    if (peer_id_available) {
+      peer_id = saved_peer_id;
+      log::info("Reusing saved peer_id={} for peer={}", peer_id, peer_address);
+    } else {
+      log::warn("Saved peer_id={} not available for peer={}, allocating new one",
+                saved_peer_id, peer_address);
+      saved_peer_id = -1;
+    }
   }
+
+  // If no saved peer_id or it's not available, allocate a new one
+  if (saved_peer_id < 0) {
+#endif
+    for (peer_id = kPeerIdMin; peer_id < kPeerIdMax; peer_id++) {
+      /* because the peer id may be in source cb and we cannot use it */
+      if (btif_av_both_enable()) {
+        if (FindPeerByPeerId(peer_id) == nullptr &&
+            btif_av_source.FindPeerByPeerId(peer_id) == nullptr) {
+          break;
+        }
+
+      } else {
+        if (FindPeerByPeerId(peer_id) == nullptr) {
+          break;
+        }
+      }
+    }
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+  }
+#endif
+
   if (peer_id == kPeerIdMax) {
     log::error(
             "Cannot create peer for peer={} : cannot allocate unique Peer "
@@ -1757,6 +1843,11 @@ BtifAvPeer* BtifAvSink::FindOrCreatePeer(const RawAddress& peer_address, tBTA_AV
     }
     bta_handle = it->second;
   }
+
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+  // Save peer_id to persist prop for future recovery after reboot
+  property_set(persist_prop_key.c_str(), std::to_string(peer_id).c_str());
+#endif
 
   log::info("Create peer: peer={} bta_handle=0x{:x} peer_id={}", peer_address, bta_handle, peer_id);
   peer = new BtifAvPeer(peer_address, AVDT_TSEP_SRC, bta_handle, peer_id);
@@ -4476,6 +4567,28 @@ void btif_av_acl_connected(const RawAddress& peer_address) {
   // be initiated by the application layer (e.g., user tapping "Connect")
   BtifAvPeer* sourcePeer = btif_av_source.FindPeer(peer_address);
   BtifAvPeer* sinkPeer = btif_av_sink.FindPeer(peer_address);
+
+#ifdef ENABLE_A2DP_RECONNECT_ON_ACL_RECONNECT
+  // A Bluetooth process restart clears the in-memory peer table. If this
+  // device has a persisted peer id, recreate the local A2DP source peer now
+  // so the first ACL reconnect can start AVDTP immediately. Without this,
+  // the peer is only recreated later by an unrelated A2DP event (usually
+  // after the first ACL connection has already been dropped).
+  if (sourcePeer == nullptr && sinkPeer == nullptr) {
+    const std::string persist_prop_key =
+            "persist.bluetooth.a2dp_peer_id." + peer_address.ToString();
+    char prop_value[PROPERTY_VALUE_MAX] = {0};
+    const bool has_persisted_peer =
+            property_get(persist_prop_key.c_str(), prop_value, "") > 0;
+    if (has_persisted_peer) {
+      if (btif_av_source.Enabled()) {
+        sourcePeer = btif_av_source.FindOrCreatePeer(peer_address, kBtaHandleUnknown);
+      } else if (btif_av_sink.Enabled()) {
+        sinkPeer = btif_av_sink.FindOrCreatePeer(peer_address, kBtaHandleUnknown);
+      }
+    }
+  }
+#endif
 
   if (sourcePeer != nullptr) {
     log::info("Found existing source peer {}, dispatching reconnection", peer_address);
